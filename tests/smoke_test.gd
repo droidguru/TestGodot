@@ -21,6 +21,10 @@ func _run() -> void:
 	var player := _main.get_node("Player") as Player
 	var dummy := _main.get_node("Enemies/Dummy1") as TrainingDummy
 	var shooter := _main.get_node("Enemies/Shooter1") as EnemyShooter
+	# Для воспроизводимости оставляем одного врага и отключаем его до нужного шага.
+	for other in ["Enemies/Shooter2", "Enemies/Shooter3"]:
+		_main.get_node(other).free()
+	shooter.process_mode = Node.PROCESS_MODE_DISABLED
 
 	# 1. Игрок стреляет в манекен.
 	player.global_position = dummy.global_position + Vector3(0, 0, 4)
@@ -50,8 +54,11 @@ func _run() -> void:
 	var auto_dir: Vector3 = player._auto_aim_dir(player.attack_range)
 	_check(auto_dir.dot(Vector3(-1, 0, 0)) > 0.95, "автоприцел направлен на манекен")
 
-	# 3. Враг замечает игрока и стреляет в ответ.
-	player.global_position = shooter.global_position + Vector3(-5, 0, 0)
+	# 3. Враг замечает игрока и стреляет в ответ (открытое место у старта).
+	shooter.process_mode = Node.PROCESS_MODE_INHERIT
+	shooter.global_position = Vector3(0, 0, 10)
+	shooter._spawn = shooter.global_position
+	player.global_position = Vector3(0, 0, 4)
 	await _frames(2)
 	_check(shooter._can_see_player(), "враг видит игрока на открытом месте")
 	var player_hp := player.hp
@@ -65,7 +72,8 @@ func _run() -> void:
 	await _frames(2)
 	_check(not shooter._can_see_player(), "враг не видит игрока через стену")
 
-	# 5. Восстановление здоровья вне боя: уводим игрока далеко от врагов.
+	# 5. Восстановление здоровья вне боя: врага отключаем.
+	shooter.process_mode = Node.PROCESS_MODE_DISABLED
 	player.global_position = Vector3(0, 0, 12)
 	player.hp = player.max_hp / 2
 	player._calm_time = 0.0
@@ -79,6 +87,7 @@ func _run() -> void:
 	_check(player.alive and player.hp == player.max_hp, "игрок возрождается с полным HP")
 
 	# 7. Смерть и возрождение врага.
+	shooter.process_mode = Node.PROCESS_MODE_INHERIT
 	shooter.take_damage(shooter.max_hp, Vector3.FORWARD)
 	_check(not shooter.alive, "враг погибает при нулевом HP")
 	await _seconds(shooter.respawn_time + 0.5)
