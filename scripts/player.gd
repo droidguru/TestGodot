@@ -286,6 +286,7 @@ func _spawn_bullet(dir: Vector3, speed: float, distance: float, damage: int, is_
 	bullet.global_position = global_position + Vector3(0, 0.8, 0) + dir * 0.5
 
 
+## Направление на ближайшую живую цель в радиусе, которую не закрывает стена.
 func _auto_aim_dir(max_range: float) -> Vector3:
 	var best: Node3D = null
 	var best_dist := max_range * 1.15
@@ -294,7 +295,7 @@ func _auto_aim_dir(max_range: float) -> Vector3:
 		if enemy == null or not enemy.get("alive"):
 			continue
 		var d := _flat(enemy.global_position - global_position).length()
-		if d < best_dist:
+		if d < best_dist and _has_line_of_sight(enemy):
 			best_dist = d
 			best = enemy
 	if best:
@@ -302,6 +303,12 @@ func _auto_aim_dir(max_range: float) -> Vector3:
 		if v.length() > 0.01:
 			return v.normalized()
 	return _face_dir
+
+
+func _has_line_of_sight(target: Node3D) -> bool:
+	var query := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3(0, 0.8, 0), target.global_position + Vector3(0, 0.8, 0), 1)
+	return get_world_3d().direct_space_state.intersect_ray(query).is_empty()
 
 
 func _mouse_dir() -> Vector3:

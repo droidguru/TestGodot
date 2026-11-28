@@ -54,6 +54,12 @@ func _run() -> void:
 	var auto_dir: Vector3 = player._auto_aim_dir(player.attack_range)
 	_check(auto_dir.dot(Vector3(-1, 0, 0)) > 0.95, "автоприцел направлен на манекен")
 
+	# 2б. Автоприцел не выбирает цель за стеной (Dummy4 стоит за Block1).
+	player.global_position = Vector3(-6, 0, -2)
+	await _frames(2)
+	auto_dir = player._auto_aim_dir(player.attack_range)
+	_check(auto_dir.dot(Vector3(0, 0, -1)) < 0.9, "автоприцел игнорирует цель за стеной")
+
 	# 3. Враг замечает игрока и стреляет в ответ (открытое место у старта).
 	shooter.process_mode = Node.PROCESS_MODE_INHERIT
 	shooter.global_position = Vector3(0, 0, 10)
@@ -64,6 +70,19 @@ func _run() -> void:
 	var player_hp := player.hp
 	await _seconds(4.0)
 	_check(player.hp < player_hp, "враг стреляет в ответ и наносит урон (%d -> %d)" % [player_hp, player.hp])
+
+	# 3б. Пули игрока попадают по врагу-стрелку (его ИИ на паузе).
+	shooter.set_physics_process(false)
+	shooter.global_position = Vector3(0, 0, 0)
+	player.global_position = Vector3(0, 0, 4)
+	player.ammo = player.max_ammo
+	player._cooldown = 0.0
+	await _frames(2)
+	var shooter_hp := shooter.hp
+	player.try_attack(player._auto_aim_dir(player.attack_range))
+	await _seconds(0.8)
+	_check(shooter.hp < shooter_hp, "пули игрока попадают по врагу (%d -> %d)" % [shooter_hp, shooter.hp])
+	shooter.set_physics_process(true)
 
 	# 4. Стена закрывает обзор (Block2: x=6, z от -8 до -4).
 	player.global_position = Vector3(4.5, 0, -6)
