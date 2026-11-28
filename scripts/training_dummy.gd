@@ -3,7 +3,6 @@ extends StaticBody3D
 ## Тренировочный манекен: получает урон, показывает HP, возрождается.
 
 const FLASH_TIME := 0.12
-const BAR_WIDTH := 1.4
 
 @export var max_hp := 1200
 @export var respawn_time := 3.0
@@ -20,9 +19,7 @@ var _flash := 0.0
 var _layer := 0
 var _materials: Array[StandardMaterial3D] = []
 var _base_colors: Array[Color] = []
-var _hp_fill: MeshInstance3D
-var _hp_fill_mat: StandardMaterial3D
-var _hp_label: Label3D
+var _hp_bar: HealthBar3D
 var _tilt_tween: Tween
 
 @onready var _body: Node3D = $Body
@@ -37,7 +34,9 @@ func _ready() -> void:
 		mi.material_override = mat
 		_materials.append(mat)
 		_base_colors.append(mat.albedo_color)
-	_build_health_bar()
+	_hp_bar = HealthBar3D.new(1.4, Color.WHITE, true)
+	_hp_bar.position = Vector3(0, 2.35, 0)
+	add_child(_hp_bar)
 	hp = max_hp
 	_update_bar()
 
@@ -92,32 +91,5 @@ func _respawn() -> void:
 		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
-func _build_health_bar() -> void:
-	var holder := Node3D.new()
-	holder.position = Vector3(0, 2.35, 0)
-	add_child(holder)
-
-	holder.add_child(Fx.billboard_quad(Vector2(BAR_WIDTH + 0.06, 0.2), Color(0.08, 0.08, 0.1, 0.9), 0))
-	_hp_fill = Fx.billboard_quad(Vector2(BAR_WIDTH, 0.14), Color(0.3, 0.9, 0.3), 1)
-	_hp_fill_mat = _hp_fill.material_override as StandardMaterial3D
-	holder.add_child(_hp_fill)
-
-	_hp_label = Label3D.new()
-	_hp_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_hp_label.no_depth_test = true
-	_hp_label.pixel_size = 0.005
-	_hp_label.font_size = 48
-	_hp_label.outline_size = 12
-	_hp_label.render_priority = 3
-	_hp_label.outline_render_priority = 2
-	_hp_label.position = Vector3(0, 0.26, 0)
-	holder.add_child(_hp_label)
-
-
 func _update_bar() -> void:
-	var ratio := float(hp) / float(max_hp)
-	_hp_fill.visible = ratio > 0.0
-	_hp_fill.scale.x = maxf(ratio, 0.001)
-	_hp_fill.position.x = -(1.0 - ratio) * BAR_WIDTH * 0.5
-	_hp_fill_mat.albedo_color = Color(0.95, 0.25, 0.2).lerp(Color(0.3, 0.9, 0.3), ratio)
-	_hp_label.text = str(hp)
+	_hp_bar.set_value(hp, max_hp)

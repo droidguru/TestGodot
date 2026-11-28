@@ -2,8 +2,8 @@ class_name Hud
 extends CanvasLayer
 ## Интерфейс: экранные джойстики (на сенсорных устройствах), полоска супера, подсказки.
 
-const DESKTOP_HINT := "WASD — движение\nЛКМ (зажать/отпустить) — прицел и выстрел\nПробел — выстрел с автоприцелом\nПКМ — супер в сторону курсора, E — супер с автоприцелом\nГеймпад: левый стик, правый стик (отпустить = выстрел), R1, L1\nR — перезапуск"
-const TOUCH_HINT := "Левый стик — движение\nПравый стик — прицел, отпустить — выстрел, тап — автоприцел\nЖёлтый стик — супер"
+const DESKTOP_HINT := "WASD — движение\nЛКМ (зажать/отпустить) — прицел и выстрел\nПробел — выстрел с автоприцелом\nПКМ — супер в сторону курсора, E — супер с автоприцелом\nГеймпад: левый стик, правый стик (отпустить = выстрел), R1, L1\nR — перезапуск\nМалиновые враги стреляют в ответ: уворачивайтесь от красной линии!"
+const TOUCH_HINT := "Левый стик — движение\nПравый стик — прицел, отпустить — выстрел, тап — автоприцел\nЖёлтый стик — супер\nМалиновые враги стреляют в ответ: уворачивайтесь от красной линии!"
 
 @onready var move_joystick: VirtualJoystick = $Root/MoveJoystick
 @onready var attack_joystick: VirtualJoystick = $Root/AttackJoystick
@@ -12,6 +12,7 @@ const TOUCH_HINT := "Левый стик — движение\nПравый ст
 @onready var _fps: Label = $Root/Fps
 @onready var _super_bar: ProgressBar = $Root/SuperBar
 @onready var _super_label: Label = $Root/SuperBar/Label
+@onready var _death_label: Label = $Root/DeathLabel
 
 
 func _ready() -> void:
@@ -24,6 +25,8 @@ func _ready() -> void:
 func bind_player(player: Player) -> void:
 	player.bind_joysticks(move_joystick, attack_joystick, super_joystick)
 	player.super_changed.connect(_on_super_changed)
+	player.died.connect(func() -> void: _death_label.visible = true)
+	player.respawned.connect(func() -> void: _death_label.visible = false)
 	_on_super_changed(player.super_charge)
 
 

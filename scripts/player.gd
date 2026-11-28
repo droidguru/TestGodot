@@ -6,6 +6,9 @@ extends CharacterBody3D
 ##   супер копится попаданиями и стреляет веером.
 
 signal super_changed(charge: float)
+signal hp_changed(hp: int, max_hp: int)
+signal died
+signal respawned
 
 enum AimKind { NONE, ATTACK, SUPER }
 
@@ -15,6 +18,15 @@ const STICK_AIM_THRESHOLD := 0.35
 const AMMO_SEG_W := 0.4
 const AMMO_FULL := Color(1.0, 0.6, 0.1)
 const AMMO_CHARGING := Color(0.65, 0.42, 0.2)
+const FLASH_TIME := 0.15
+
+@export_group("Здоровье")
+@export var max_hp := 2400
+@export var respawn_time := 3.0
+## Через сколько секунд без урона и без стрельбы начинается восстановление.
+@export var regen_delay := 3.0
+## Доля max_hp, восстанавливаемая за секунду.
+@export var regen_per_second := 0.13
 
 @export_group("Движение")
 @export var move_speed := 6.0
@@ -43,6 +55,8 @@ const AMMO_CHARGING := Color(0.65, 0.42, 0.2)
 
 var ammo := 0.0
 var super_charge := 0.0
+var hp := 0
+var alive := true
 
 var _move_joystick: VirtualJoystick
 var _attack_joystick: VirtualJoystick
@@ -58,6 +72,13 @@ var _mouse_super_held := false
 var _gamepad_aiming := false
 var _gamepad_dir := Vector3.FORWARD
 var _bob_time := 0.0
+var _spawn_pos := Vector3.ZERO
+var _calm_time := 0.0
+var _regen_accum := 0.0
+var _flash := 0.0
+var _body_mat: StandardMaterial3D
+var _body_color := Color.WHITE
+var _hp_bar: HealthBar3D
 
 var _attack_indicator: MeshInstance3D
 var _super_indicator: MeshInstance3D
@@ -70,10 +91,25 @@ var _ammo_x: Array[float] = []
 
 
 func _ready() -> void:
+	add_to_group("player")
+	_spawn_pos = global_position
 	ammo = max_ammo
-	_attack_indicator = _make_indicator(_rect_mesh(0.55, attack_range), Color(1, 1, 1, 0.35))
-	_super_indicator = _make_indicator(_wedge_mesh(super_range, super_spread_deg), Color(1.0, 0.85, 0.1, 0.35))
+	hp = max_hp
+
+	var body_mesh := $Body/Mesh as MeshInstance3D
+	_body_mat = (body_mesh.get_active_material(0) as StandardMaterial3D).duplicate() as StandardMaterial3D
+	body_mesh.material_override = _body_mat
+	_body_color = _body_mat.albedo_color
+
+	_attack_indicator = Fx.ground_indicator(Fx.rect_mesh(0.55, attack_range), Color(1, 1, 1, 0.35))
+	add_child(_attack_indicator)
+	_super_indicator = Fx.ground_indicator(Fx.wedge_mesh(super_range, super_spread_deg), Color(1.0, 0.85, 0.1, 0.35))
+	add_child(_super_indicator)
 	_build_ammo_bar()
+	_hp_bar = HealthBar3D.new(1.3, Color(0.3, 0.9, 0.3))
+	_hp_bar.position = Vector3(0, 2.35, 0)
+	add_child(_hp_bar)
+	_hp_bar.set_value(hp, max_hp)
 
 
 ## Подключение экранных джойстиков (вызывается из HUD).
@@ -92,6 +128,9 @@ func is_super_ready() -> bool:
 # --- Основной цикл -----------------------------------------------------------
 
 func _physics_process(delta: float) -> void:
+	if not alive:
+		return
+	_update_regen(delta)
 	_cooldown = maxf(_cooldown - delta, 0.0)
 	_face_lock = maxf(_face_lock - delta, 0.0)
 	if ammo < max_ammo:
@@ -112,6 +151,8 @@ func _physics_process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if not alive:
+		return
 	# Игнорируем мышь, эмулированную из касаний (на телефоне стики обрабатываются отдельно).
 	if event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
@@ -194,13 +235,16 @@ func _on_super_stick_released(output: Vector2) -> void:
 # --- Атака ----------------------------------------------------------------------
 
 func try_attack(dir: Vector3) -> void:
-	if _cooldown > 0.0 or ammo < 1.0:
+	if not alive or _cooldown > 0.0 or ammo < 1.0:
 		return
 	ammo -= 1.0
 	_cooldown = attack_cooldown
+	_calm_time = 0.0
 	_look_now(dir)
 	_recoil()
 	for i in burst_count:
+		if not alive:
+			return
 		var spread := randf_range(-0.035, 0.035)
 		_spawn_bullet(dir.rotated(Vector3.UP, spread), bullet_speed, attack_range, bullet_damage, false)
 		if i < burst_count - 1:
@@ -208,9 +252,10 @@ func try_attack(dir: Vector3) -> void:
 
 
 func try_super(dir: Vector3) -> void:
-	if not is_super_ready():
+	if not alive or not is_super_ready():
 		return
 	super_charge = 0.0
+	_calm_time = 0.0
 	super_changed.emit(super_charge)
 	_look_now(dir)
 	_recoil()
@@ -236,6 +281,7 @@ func _spawn_bullet(dir: Vector3, speed: float, distance: float, damage: int, is_
 	bullet.damage = damage
 	bullet.is_super = is_super
 	bullet.shooter = self
+	bullet.collision_mask = Bullet.MASK_HITS_ENEMIES
 	get_parent().add_child(bullet)
 	bullet.global_position = global_position + Vector3(0, 0.8, 0) + dir * 0.5
 
@@ -244,8 +290,8 @@ func _auto_aim_dir(max_range: float) -> Vector3:
 	var best: Node3D = null
 	var best_dist := max_range * 1.15
 	for node in get_tree().get_nodes_in_group("enemies"):
-		var enemy := node as TrainingDummy
-		if enemy == null or not enemy.alive:
+		var enemy := node as Node3D
+		if enemy == null or not enemy.get("alive"):
 			continue
 		var d := _flat(enemy.global_position - global_position).length()
 		if d < best_dist:
@@ -271,6 +317,67 @@ func _mouse_dir() -> Vector3:
 	return v.normalized() if v.length() > 0.05 else _face_dir
 
 
+# --- Здоровье -------------------------------------------------------------------
+
+## Вызывается вражеским снарядом.
+func take_damage(amount: int, _from_dir: Vector3) -> void:
+	if not alive:
+		return
+	hp = maxi(hp - amount, 0)
+	_calm_time = 0.0
+	_regen_accum = 0.0
+	_flash = FLASH_TIME
+	_hp_bar.set_value(hp, max_hp)
+	hp_changed.emit(hp, max_hp)
+	Fx.damage_number(get_parent(), global_position + Vector3(0, 2.0, 0), str(amount), Color(1.0, 0.3, 0.3))
+	if hp == 0:
+		_die()
+
+
+func _update_regen(delta: float) -> void:
+	_calm_time += delta
+	if _calm_time < regen_delay or hp >= max_hp:
+		_regen_accum = 0.0
+		return
+	_regen_accum += max_hp * regen_per_second * delta
+	var add := int(_regen_accum)
+	if add > 0:
+		_regen_accum -= add
+		hp = mini(hp + add, max_hp)
+		_hp_bar.set_value(hp, max_hp)
+		hp_changed.emit(hp, max_hp)
+
+
+func _die() -> void:
+	alive = false
+	visible = false
+	velocity = Vector3.ZERO
+	_mouse_attack_held = false
+	_mouse_super_held = false
+	_gamepad_aiming = false
+	set_deferred("collision_layer", 0)
+	died.emit()
+	get_tree().create_timer(respawn_time, false).timeout.connect(_respawn)
+
+
+func _respawn() -> void:
+	global_position = _spawn_pos
+	hp = max_hp
+	ammo = max_ammo
+	_calm_time = 0.0
+	_flash = 0.0
+	_body_mat.albedo_color = _body_color
+	alive = true
+	visible = true
+	collision_layer = 2
+	_hp_bar.set_value(hp, max_hp)
+	hp_changed.emit(hp, max_hp)
+	respawned.emit()
+	_body.scale = Vector3.ONE * 0.2
+	create_tween().tween_property(_body, "scale", Vector3.ONE, 0.3) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
 # --- Визуал ---------------------------------------------------------------------
 
 func _update_facing(delta: float, move_input: Vector2) -> void:
@@ -278,13 +385,13 @@ func _update_facing(delta: float, move_input: Vector2) -> void:
 		_face_dir = _aim_dir
 	elif _face_lock <= 0.0 and move_input.length() > 0.1:
 		_face_dir = _stick_to_world(move_input)
-	_body.rotation.y = lerp_angle(_body.rotation.y, _yaw(_face_dir), 1.0 - exp(-turn_speed * delta))
+	_body.rotation.y = lerp_angle(_body.rotation.y, Fx.yaw(_face_dir), 1.0 - exp(-turn_speed * delta))
 
 
 func _look_now(dir: Vector3) -> void:
 	_face_dir = dir
 	_face_lock = 0.35
-	_body.rotation.y = _yaw(dir)
+	_body.rotation.y = Fx.yaw(dir)
 
 
 func _recoil() -> void:
@@ -302,8 +409,13 @@ func _update_visuals(delta: float) -> void:
 
 	_attack_indicator.visible = _aim_kind == AimKind.ATTACK
 	_super_indicator.visible = _aim_kind == AimKind.SUPER and is_super_ready()
-	_attack_indicator.rotation.y = _yaw(_aim_dir)
-	_super_indicator.rotation.y = _yaw(_aim_dir)
+	_attack_indicator.rotation.y = Fx.yaw(_aim_dir)
+	_super_indicator.rotation.y = Fx.yaw(_aim_dir)
+
+	# Вспышка при получении урона.
+	if _flash > 0.0:
+		_flash = maxf(_flash - delta, 0.0)
+		_body_mat.albedo_color = _body_color.lerp(Color(1, 0.3, 0.3), _flash / FLASH_TIME)
 
 	_super_ring.visible = is_super_ready()
 	_super_ring.rotate_y(delta * 2.0)
@@ -340,48 +452,6 @@ func _update_ammo_bar() -> void:
 		_ammo_mats[i].albedo_color = AMMO_FULL if f >= 1.0 else AMMO_CHARGING
 
 
-func _make_indicator(mesh: Mesh, color: Color) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.albedo_color = color
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.position.y = 0.04
-	mi.visible = false
-	add_child(mi)
-	return mi
-
-
-static func _rect_mesh(width: float, length: float) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var hw := width * 0.5
-	var p0 := Vector3(-hw, 0, -0.4)
-	var p1 := Vector3(hw, 0, -0.4)
-	var p2 := Vector3(hw, 0, -length)
-	var p3 := Vector3(-hw, 0, -length)
-	for v in [p0, p1, p2, p0, p2, p3]:
-		st.add_vertex(v)
-	return st.commit()
-
-
-static func _wedge_mesh(radius: float, angle_deg: float, segments := 20) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var half := deg_to_rad(angle_deg) * 0.5
-	for i in segments:
-		var a0 := -half + 2.0 * half * i / segments
-		var a1 := -half + 2.0 * half * (i + 1) / segments
-		st.add_vertex(Vector3.ZERO)
-		st.add_vertex(Vector3(sin(a0), 0, -cos(a0)) * radius)
-		st.add_vertex(Vector3(sin(a1), 0, -cos(a1)) * radius)
-	return st.commit()
-
-
 # --- Утилиты --------------------------------------------------------------------
 
 ## Экранный стик (x вправо, y вниз) → направление в мире. Камера смотрит вдоль -Z.
@@ -390,8 +460,4 @@ static func _stick_to_world(v: Vector2) -> Vector3:
 
 
 static func _flat(v: Vector3) -> Vector3:
-	return Vector3(v.x, 0.0, v.z)
-
-
-static func _yaw(dir: Vector3) -> float:
-	return atan2(-dir.x, -dir.z)
+	return Fx.flat(v)
