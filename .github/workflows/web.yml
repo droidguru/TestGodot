@@ -45,6 +45,12 @@ jobs:
             exit 1
           fi
 
+      - name: Gameplay smoke test
+        run: |
+          set -o pipefail
+          godot --headless -s res://tests/smoke_test.gd 2>&1 | grep -v 'mesh_storage.h\|Parameter "m" is null' | tee test.log
+          if grep -E "SCRIPT ERROR" test.log; then exit 1; fi
+
       - name: Export for Web
         run: |
           mkdir -p build/web
